@@ -33,7 +33,12 @@ nav button[aria-pressed=true], .primary { background:var(--accent); border-color
 table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
 th, td { border-bottom:1px solid var(--line); padding:6px; text-align:right; white-space:nowrap; }
 th:first-child, td:first-child { text-align:left; }
-td input, th input { width:84px; text-align:right; padding:6px; }
+#scoreTable { table-layout:fixed; }
+#scoreTable th, #scoreTable td { text-align:center; padding:5px 2px; }
+#scoreTable tr > :first-child { width:52px; }
+#scoreTable input { width:100%; min-width:0; text-align:center; padding:8px 2px; appearance:textfield; -moz-appearance:textfield; }
+#scoreTable input::-webkit-inner-spin-button { appearance:none; margin:0; }
+#scoreTable input::placeholder { font-size:.75rem; color:var(--sub); opacity:1; }
 @media (max-width:520px) { .deck { grid-template-columns:repeat(7,1fr); } .slot { width:38px; } }
 </style>
 </head>
@@ -175,8 +180,12 @@ $("tabPoker").onclick = () => showTab("poker");
 
 /* 점수표: 이 브라우저에만 저장된다 */
 const KEY = "boardgame-score";
-let game = { players:["플레이어 1","플레이어 2","플레이어 3"], rounds:[["","",""]], lowWins:false };
+let game = { players:["","","",""], rounds:[["","","",""]], lowWins:false };
 try { game = JSON.parse(localStorage.getItem(KEY)) || game; } catch {}
+// 예전 버전이 저장한 기본 이름은 비우고, 점수가 없으면 4명으로 맞춘다
+game.players = game.players.map(n => /^플레이어 \d+$/.test(n) ? "" : n);
+if (game.rounds.every(r => r.every(v => v === "")))
+  while (game.players.length < 4) { game.players.push(""); game.rounds.forEach(r => r.push("")); }
 function saveGame() { try { localStorage.setItem(KEY, JSON.stringify(game)); } catch {} }
 
 function updateTotals() {
@@ -191,7 +200,7 @@ function updateTotals() {
 function renderScore() {
   const head = el("tr", {}, el("th", { textContent:"라운드" }));
   game.players.forEach((name, p) => {
-    const input = el("input", { value:name, maxLength:12, ariaLabel:`${p + 1}번째 이름` });
+    const input = el("input", { value:name, placeholder:`플레이어${p + 1}`, maxLength:12, ariaLabel:`${p + 1}번째 이름` });
     input.oninput = () => { game.players[p] = input.value; saveGame(); };
     head.append(el("th", {}, input));
   });
@@ -206,6 +215,7 @@ function renderScore() {
   });
   const footer = (label, prefix) => el("tr", {}, el("th", { textContent:label }),
     ...game.players.map((_, p) => el("th", { id:prefix + p })));
+  $("scoreTable").style.minWidth = 52 + game.players.length * 58 + "px";
   $("scoreTable").replaceChildren(head, ...rows, footer("합계", "total"), footer("순위", "rank"));
   $("lowWins").checked = game.lowWins;
   $("removePlayer").disabled = game.players.length <= 1;
@@ -214,7 +224,7 @@ function renderScore() {
 }
 $("addRound").onclick = () => { game.rounds.push(game.players.map(() => "")); renderScore(); };
 $("removeRound").onclick = () => { game.rounds.pop(); renderScore(); };
-$("addPlayer").onclick = () => { game.players.push("플레이어 " + (game.players.length + 1)); game.rounds.forEach(r => r.push("")); renderScore(); };
+$("addPlayer").onclick = () => { game.players.push(""); game.rounds.forEach(r => r.push("")); renderScore(); };
 $("removePlayer").onclick = () => { game.players.pop(); game.rounds.forEach(r => r.pop()); renderScore(); };
 $("lowWins").onchange = e => { game.lowWins = e.target.checked; updateTotals(); };
 
