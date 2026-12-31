@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>보드게임 도구: 점수 계산, 홀덤 확률</title>
+<style>
+:root { --bg:#f4f6f4; --panel:#fff; --ink:#1c2621; --sub:#5b6962; --line:#d5ddd8; --accent:#17694a; --red:#b9292f; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#141a17; --panel:#1d2521; --ink:#e8eeea; --sub:#a0aea6; --line:#36423c; --accent:#5cc297; --red:#ff8585; }
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,"Malgun Gothic",sans-serif; }
+main { max-width:760px; margin:0 auto; padding:20px 16px 48px; }
+h1 { font-size:1.4rem; margin:0 0 12px; }
+h2 { font-size:1rem; margin:20px 0 8px; }
+button, input, select { font:inherit; color:inherit; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:8px 12px; }
+button { cursor:pointer; }
+button:disabled { opacity:.45; cursor:default; }
+:focus-visible { outline:3px solid var(--accent); outline-offset:1px; }
+nav { display:flex; gap:8px; border-bottom:1px solid var(--line); padding-bottom:12px; }
+nav button[aria-pressed=true], .primary { background:var(--accent); border-color:var(--accent); color:var(--bg); }
+.row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.slots { display:flex; gap:6px; }
+.slot { width:44px; height:58px; padding:0; font-weight:700; }
+.slot.gap { margin-left:12px; }
+.deck { display:grid; grid-template-columns:repeat(13,1fr); gap:3px; }
+.deck button { padding:7px 0; font-size:.85rem; border-radius:5px; min-width:0; }
+.red { color:var(--red); }
+.sub { color:var(--sub); font-size:.9rem; }
+.big { font-size:1.8rem; font-weight:700; font-variant-numeric:tabular-nums; }
+.scroll { overflow-x:auto; }
+table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+th, td { border-bottom:1px solid var(--line); padding:6px; text-align:right; white-space:nowrap; }
+th:first-child, td:first-child { text-align:left; }
+td input, th input { width:84px; text-align:right; padding:6px; }
+@media (max-width:520px) { .deck { grid-template-columns:repeat(7,1fr); } .slot { width:38px; } }
+</style>
+</head>
+<body>
+<main>
+<h1>보드게임 도구</h1>
+<nav>
+  <button id="tabScore" aria-pressed="true">점수 계산</button>
+  <button id="tabPoker" aria-pressed="false">홀덤 확률</button>
+</nav>
+
+<section id="score">
+  <h2>점수표</h2>
+  <div class="scroll"><table id="scoreTable"></table></div>
+  <div class="row" style="margin-top:12px">
+    <button id="addRound" class="primary">라운드 추가</button>
+    <button id="addPlayer">사람 추가</button>
+    <button id="removePlayer">마지막 사람 삭제</button>
+    <button id="removeRound">마지막 라운드 삭제</button>
+    <label><input type="checkbox" id="lowWins"> 낮은 점수가 승리</label>
+  </div>
+</section>
+
+<section id="poker" hidden>
+  <div class="row" style="align-items:flex-end; gap:20px">
+    <div><h2>내 카드</h2><div class="slots" id="mine"></div></div>
+    <div><h2>공용 카드</h2><div class="slots" id="board"></div></div>
+  </div>
+  <p class="sub">아래에서 카드를 고르면 내 카드, 공용 카드 순서로 채워집니다. 위 칸의 카드를 누르면 빠집니다.</p>
+  <div class="deck" id="deck"></div>
+  <div class="row" style="margin-top:14px">
+    <label>상대 수 <select id="opponents"></select></label>
+    <button id="calc" class="primary">확률 계산</button>
+    <button id="clear">초기화</button>
+  </div>
+  <p id="message" class="sub" role="status"></p>
+  <div id="result"></div>
+</section>
+</main>
+
+<script id="engine">
+// 카드 번호 0~51: 숫자 = (c >> 2) + 2 (2~14), 무늬 = c & 3
+const HAND_NAMES = ["하이카드","원페어","투페어","트리플","스트레이트","플러시","풀하우스","포카드","스트레이트 플러시"];
+
+function straightHigh(mask) {
+  if (mask & (1 << 14)) mask |= 2; // A는 1로도 쓴다
+  for (let h = 14; h >= 5; h--) if (((mask >> (h - 4)) & 31) === 31) return h;
+  return 0;
+}
+function pack(category, ranks) {
+  let v = category;
+  for (let i = 0; i < 5; i++) v = v * 16 + (ranks[i] || 0);
+  return v;
+}
+// 5~7장 중 가장 좋은 5장의 점수. 클수록 강하고 같으면 무승부
+function evaluate(cards) {
+  const count = new Array(15).fill(0), suitCount = [0,0,0,0], suitMask = [0,0,0,0];
+  let mask = 0;
+  for (const c of cards) {
+    const r = (c >> 2) + 2, s = c & 3;
+    count[r]++; suitCount[s]++; suitMask[s] |= 1 << r; mask |= 1 << r;
+  }
+  const flush = suitCount.findIndex(n => n >= 5);
+  if (flush >= 0) {
+    const sf = straightHigh(suitMask[flush]);
+    if (sf) return pack(8, [sf]);
+  }
+  const quads = [], trips = [], pairs = [], all = [];
+  for (let r = 14; r >= 2; r--) {
+    if (!count[r]) continue;
+    all.push(r);
+    if (count[r] === 4) quads.push(r);
+    else if (count[r] === 3) trips.push(r);
+    else if (count[r] === 2) pairs.push(r);
+  }
+  const kickers = (used, n) => all.filter(r => !used.includes(r)).slice(0, n);
+  if (quads.length) return pack(7, [quads[0], ...kickers([quads[0]], 1)]);
+  if (trips.length && (trips.length > 1 || pairs.length))
+    return pack(6, [trips[0], Math.max(trips[1] || 0, pairs[0] || 0)]);
+  if (flush >= 0) {
+    const f = [];
+    for (let r = 14; r >= 2 && f.length < 5; r--) if (suitMask[flush] & (1 << r)) f.push(r);
+    return pack(5, f);
+  }
+  const st = straightHigh(mask);
+  if (st) return pack(4, [st]);
+  if (trips.length) return pack(3, [trips[0], ...kickers([trips[0]], 2)]);
+  if (pairs.length > 1) return pack(2, [pairs[0], pairs[1], ...kickers(pairs.slice(0, 2), 1)]);
+  if (pairs.length) return pack(1, [pairs[0], ...kickers([pairs[0]], 3)]);
+  return pack(0, all.slice(0, 5));
+}
+const categoryOf = value => Math.floor(value / 16 ** 5);
+
+// 상대 카드와 남은 공용 카드를 무작위로 뽑아 n번 겨룬 결과를 stat에 더한다
+function simulate(mine, board, opponents, n, stat) {
+  const deck = [];
+  for (let c = 0; c < 52; c++) if (!mine.includes(c) && !board.includes(c)) deck.push(c);
+  const missing = 5 - board.length, need = missing + opponents * 2;
+  for (let t = 0; t < n; t++) {
+    for (let i = 0; i < need; i++) {
+      const j = i + Math.floor(Math.random() * (deck.length - i));
+      const tmp = deck[i]; deck[i] = deck[j]; deck[j] = tmp;
+    }
+    const full = board.concat(deck.slice(0, missing));
+    const me = evaluate(full.concat(mine));
+    stat.hands[categoryOf(me)]++;
+    let tied = 1, lost = false;
+    for (let o = 0; o < opponents; o++) {
+      const at = missing + o * 2;
+      const v = evaluate(full.concat(deck[at], deck[at + 1]));
+      if (v > me) { lost = true; break; }
+      if (v === me) tied++;
+    }
+    stat.total++;
+    if (!lost) { if (tied === 1) stat.win++; else stat.tie++; stat.share += 1 / tied; }
+  }
+  return stat;
+}
+const newStat = () => ({ total:0, win:0, tie:0, share:0, hands:new Array(9).fill(0) });
+</script>
+
+<script>
+const $ = id => document.getElementById(id);
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+/* 탭 */
+function showTab(name) {
+  $("score").hidden = name !== "score";
+  $("poker").hidden = name !== "poker";
+  $("tabScore").setAttribute("aria-pressed", name === "score");
+  $("tabPoker").setAttribute("aria-pressed", name === "poker");
+}
+$("tabScore").onclick = () => showTab("score");
+$("tabPoker").onclick = () => showTab("poker");
+
+/* 점수표: 이 브라우저에만 저장된다 */
+const KEY = "boardgame-score";
+let game = { players:["플레이어 1","플레이어 2","플레이어 3"], rounds:[["","",""]], lowWins:false };
+try { game = JSON.parse(localStorage.getItem(KEY)) || game; } catch {}
+function saveGame() { try { localStorage.setItem(KEY, JSON.stringify(game)); } catch {} }
+
+function updateTotals() {
+  const totals = game.players.map((_, p) => game.rounds.reduce((s, r) => s + (Number(r[p]) || 0), 0));
+  totals.forEach((t, p) => {
+    const rank = 1 + totals.filter(o => game.lowWins ? o < t : o > t).length;
+    $("total" + p).textContent = +t.toFixed(2);
+    $("rank" + p).textContent = rank + "위";
+  });
+  saveGame();
+}
+function renderScore() {
+  const head = el("tr", {}, el("th", { textContent:"라운드" }));
+  game.players.forEach((name, p) => {
+    const input = el("input", { value:name, maxLength:12, ariaLabel:`${p + 1}번째 이름` });
+    input.oninput = () => { game.players[p] = input.value; saveGame(); };
+    head.append(el("th", {}, input));
+  });
+  const rows = game.rounds.map((round, r) => {
+    const tr = el("tr", {}, el("td", { textContent:r + 1 }));
+    game.players.forEach((_, p) => {
+      const input = el("input", { type:"number", step:"any", value:round[p], ariaLabel:`${r + 1}라운드 ${p + 1}번째 점수` });
+      input.oninput = () => { round[p] = input.value; updateTotals(); };
+      tr.append(el("td", {}, input));
+    });
+    return tr;
+  });
+  const footer = (label, prefix) => el("tr", {}, el("th", { textContent:label }),
+    ...game.players.map((_, p) => el("th", { id:prefix + p })));
+  $("scoreTable").replaceChildren(head, ...rows, footer("합계", "total"), footer("순위", "rank"));
+  $("lowWins").checked = game.lowWins;
+  $("removePlayer").disabled = game.players.length <= 1;
+  $("removeRound").disabled = game.rounds.length <= 1;
+  updateTotals();
+}
+$("addRound").onclick = () => { game.rounds.push(game.players.map(() => "")); renderScore(); };
+$("removeRound").onclick = () => { game.rounds.pop(); renderScore(); };
+$("addPlayer").onclick = () => { game.players.push("플레이어 " + (game.players.length + 1)); game.rounds.forEach(r => r.push("")); renderScore(); };
+$("removePlayer").onclick = () => { game.players.pop(); game.rounds.forEach(r => r.pop()); renderScore(); };
+$("lowWins").onchange = e => { game.lowWins = e.target.checked; updateTotals(); };
+
+/* 홀덤 */
+const RANKS = ["2","3","4","5","6","7","8","9","10","J","Q","K","A"], SUITS = ["♠","♥","♦","♣"];
+const cardText = c => SUITS[c & 3] + RANKS[c >> 2];
+const isRed = c => (c & 3) === 1 || (c & 3) === 2;
+let slots = new Array(7).fill(null); // 0~1 내 카드, 2~6 공용 카드
+let runId = 0;
+
+function pick(c) {
+  const at = slots.indexOf(c);
+  if (at >= 0) slots[at] = null;
+  else { const empty = slots.indexOf(null); if (empty < 0) return; slots[empty] = c; }
+  resetResult(); renderPoker();
+}
+function resetResult() { runId++; $("result").replaceChildren(); $("message").textContent = ""; $("calc").disabled = false; }
+function renderPoker() {
+  const makeSlot = i => {
+    const c = slots[i];
+    const b = el("button", { className:"slot" + (c !== null && isRed(c) ? " red" : "") + (i === 5 || i === 6 ? " gap" : ""),
+      textContent:c === null ? "" : cardText(c), disabled:c === null, ariaLabel:c === null ? "빈 자리" : cardText(c) + " 빼기" });
+    b.onclick = () => pick(c);
+    return b;
+  };
+  $("mine").replaceChildren(makeSlot(0), makeSlot(1));
+  $("board").replaceChildren(...[2,3,4,5,6].map(makeSlot));
+  const cards = [];
+  for (let s = 0; s < 4; s++) for (let r = 12; r >= 0; r--) {
+    const c = r * 4 + s;
+    const b = el("button", { textContent:cardText(c), className:isRed(c) ? "red" : "", disabled:slots.includes(c) });
+    b.onclick = () => pick(c);
+    cards.push(b);
+  }
+  $("deck").replaceChildren(...cards);
+}
+for (let i = 1; i <= 8; i++) $("opponents").append(el("option", { value:i, textContent:i + "명" }));
+$("opponents").onchange = resetResult;
+$("clear").onclick = () => { slots.fill(null); resetResult(); renderPoker(); };
+$("calc").onclick = () => {
+  resetResult();
+  const mine = slots.slice(0, 2).filter(c => c !== null), board = slots.slice(2).filter(c => c !== null);
+  if (mine.length < 2) { $("message").textContent = "내 카드 2장을 먼저 고르세요."; return; }
+  if (board.length === 1 || board.length === 2) { $("message").textContent = "공용 카드는 0장, 3장, 4장, 5장일 때 계산할 수 있습니다."; return; }
+  const id = runId, opponents = Number($("opponents").value), stat = newStat(), GOAL = 100000;
+  $("calc").disabled = true;
+  (function step() {
+    if (id !== runId) return;
+    simulate(mine, board, opponents, 4000, stat);
+    if (stat.total < GOAL) { $("message").textContent = `계산 중 ${Math.round(stat.total / GOAL * 100)}%`; setTimeout(step); return; }
+    $("calc").disabled = false;
+    $("message").textContent = `무작위 ${GOAL.toLocaleString()}판 결과입니다. 오차는 대략 ±0.3%p입니다. 상대 카드는 무작위로 가정합니다.`;
+    showResult(stat);
+  })();
+};
+function showResult(stat) {
+  const pct = n => (n / stat.total * 100).toFixed(1) + "%";
+  const table = el("table", {}, el("tr", {}, el("th", { textContent:"내 최종 족보" }), el("th", { textContent:"확률" })));
+  for (let i = 8; i >= 0; i--) if (stat.hands[i]) table.append(el("tr", {}, el("td", { textContent:HAND_NAMES[i] }), el("td", { textContent:pct(stat.hands[i]) })));
+  $("result").replaceChildren(
+    el("div", { className:"big", textContent:"승률 " + pct(stat.win) }),
+    el("p", { className:"sub", textContent:`무승부 ${pct(stat.tie)} / 팟 기대 지분 ${pct(stat.share)}` }), table);
+}
+renderScore(); renderPoker();
+</script>
+</body>
+</html>
